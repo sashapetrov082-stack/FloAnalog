@@ -42,6 +42,9 @@ interface AccountCache {
 
 const cacheKey = (userId: string) => `account:${userId}`;
 
+/** Не сверяемся с сервером чаще: приложение могут сворачивать и открывать по многу раз подряд. */
+const PULL_INTERVAL_MS = 15_000;
+
 async function readCache(userId: string): Promise<AccountCache | null> {
   const raw = (await readRecord(cacheKey(userId))) as Partial<AccountCache> | undefined;
   const data = parseGuestData(raw?.data);
@@ -56,6 +59,10 @@ export function useCycleData() {
   const userRef = useRef<User | null>(null);
   const cacheRef = useRef<AccountCache | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
+  /** Идёт вход в аккаунт: данные с сервера и так загружаются. */
+  const entering = useRef(false);
+  /** Когда последний раз сверялись с сервером. */
+  const lastPull = useRef(0);
 
   const setSync = (sync: SyncStatus) =>
     setState((s) => (s.status === "account" ? { ...s, sync } : s));
@@ -71,7 +78,11 @@ export function useCycleData() {
         const cache = cacheRef.current;
         if (!cache) return;
         const ops = diffData(cache.synced, cache.data);
-        if (isEmptyOps(ops)) return setSync("synced");
+        if (isEmptyOps(ops)) {
+          // Пока идёт вход, данные сервера ещё не получены — «сохранено» покажет сам вход, когда закончит.
+          if (!entering.current) setSync("synced");
+          return;
+        }
         setSync("syncing");
         try {
           await pushOps(sb, user.id, ops);
@@ -85,11 +96,46 @@ export function useCycleData() {
     return queue.current;
   }, []);
 
+  /**
+   * Подтягивает изменения, сделанные на других устройствах, — когда приложение снова открыли
+   * или вернулась связь. Идёт в той же очереди, что и отправка.
+   */
+  const pull = useCallback(() => {
+    queue.current = queue.current.then(async () => {
+      const sb = getSupabase();
+      const user = userRef.current;
+      const cache = cacheRef.current;
+      if (!sb || !user || !cache?.synced || entering.current) return;
+      // Сначала должно уйти своё: иначе не отличить «удалено там» от «ещё не отправлено отсюда».
+      if (!isEmptyOps(diffData(cache.synced, cache.data))) return;
+      if (Date.now() - lastPull.current < PULL_INTERVAL_MS) return;
+      lastPull.current = Date.now();
+      const base = cache.data;
+      let remote: GuestData;
+      try {
+        remote = await fetchAccountData(sb, user.id);
+      } catch {
+        return;
+      }
+      if (userRef.current !== user || entering.current) return;
+      if (isEmptyOps(diffData(base, remote))) return;
+      // Пока шла загрузка, на экране могли что-то изменить — эти правки переносим поверх.
+      const local = cacheRef.current?.data ?? base;
+      const next = local === base ? remote : applyLocalChanges(base, local, remote);
+      cacheRef.current = { data: next, synced: remote };
+      // Экран обновляем сразу, до записи на устройство: иначе правка, сделанная за время записи, затёрлась бы.
+      setState((s) => (s.status === "account" && s.userId === user.id ? { ...s, data: next } : s));
+      await writeRecord(cacheKey(user.id), cacheRef.current).catch(() => undefined);
+    });
+    return queue.current;
+  }, []);
+
   /** Вход в аккаунт: показать копию с устройства, догрузить сервер, перенести гостевые данные. */
   const enterAccount = useCallback(
     async (user: User) => {
       const sb = getSupabase();
       if (!sb) return;
+      entering.current = true;
       userRef.current = user;
       const cached = await readCache(user.id);
       cacheRef.current = cached;
@@ -134,6 +180,7 @@ export function useCycleData() {
           base = local;
         }
         cacheRef.current = { data: remote, synced: remote };
+        lastPull.current = Date.now();
         await writeRecord(cacheKey(user.id), cacheRef.current);
         setState((s) => (s.status === "account" ? { ...s, data: remote, sync: "synced" } : s));
       } catch {
@@ -143,6 +190,8 @@ export function useCycleData() {
             status: "error",
             message: "Не удалось загрузить данные аккаунта. Проверьте интернет и обновите страницу.",
           });
+      } finally {
+        entering.current = false;
       }
     },
     [flush],
@@ -168,13 +217,17 @@ export function useCycleData() {
     })();
   }, [enterAccount]);
 
-  // Новая дата после полуночи и повторная отправка при возвращении связи.
+  // Новая дата после полуночи; при возвращении в приложение или связи — отправить своё,
+  // забрать сделанное на других устройствах и отправить то, что изменили за это время.
   useEffect(() => {
     const refresh = () => {
       setState((s) =>
         (s.status === "guest" || s.status === "account") && s.today !== todayLocal() ? { ...s, today: todayLocal() } : s,
       );
-      if (document.visibilityState === "visible") flush();
+      if (document.visibilityState !== "visible") return;
+      flush();
+      pull();
+      flush();
     };
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("online", refresh);
@@ -182,7 +235,7 @@ export function useCycleData() {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [flush]);
+  }, [flush, pull]);
 
   const save = useCallback(
     (data: GuestData) => {
