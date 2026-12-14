@@ -87,7 +87,7 @@ function MonthNav({ title, onPrev, onNext }: { title: string; onPrev: () => void
 
 function WeekdayRow() {
   return (
-    <div className="grid grid-cols-7 gap-1 text-center text-xs text-muted" aria-hidden>
+    <div className="grid grid-cols-7 text-center text-xs text-muted" aria-hidden>
       {WEEKDAYS.map((d) => (
         <div key={d} className="py-1">
           {d}
@@ -236,7 +236,8 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
                             {h.name}
                           </span>
                           <span className="block truncate text-xs text-muted">
-                            {stats.done} из {stats.goal} за месяц
+                            {stats.done} из {stats.goal}
+                            <span className="max-[359px]:hidden"> за месяц</span>
                             {stats.streak > 1 ? ` · серия ${pluralDays(stats.streak)} 🔥` : ""}
                           </span>
                         </span>
@@ -259,14 +260,15 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
             </>
           ) : (
             <>
-              <section className="flex flex-col gap-2 rounded-3xl border border-border bg-surface p-3">
+              <section className="flex flex-col gap-2 rounded-3xl border border-border bg-surface px-0.5 py-2 min-[360px]:p-3">
                 <MonthNav
                   title={formatMonthTitle(view.year, view.month)}
                   onPrev={() => pick(shiftMonth(day, -1))}
                   onNext={day.slice(0, 7) === today.slice(0, 7) ? null : () => pick(shiftMonth(day, 1))}
                 />
                 <WeekdayRow />
-                <div className="grid grid-cols-7 gap-1">
+                {/* Клетки без промежутков: область нажатия — вся клетка, кружок рисуется внутри с отступом. */}
+                <div className="grid grid-cols-7">
                   {monthGrid(view.year, view.month)
                     .flat()
                     .map((date, i) => {
@@ -284,13 +286,13 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
                             pick(date);
                             setMode("day");
                           }}
-                          className={`rounded-full text-sm ${future ? "opacity-40" : ""} ${
-                            date === day ? "ring-2 ring-foreground ring-offset-2 ring-offset-surface" : ""
-                          }`}
+                          className={`p-0.5 text-sm ${future ? "opacity-40" : ""}`}
                         >
                           <Ring
                             value={future ? null : p.done / p.total}
-                            className={date === today ? "font-bold" : ""}
+                            className={`${date === today ? "font-bold" : ""} ${
+                              date === day ? "ring-2 ring-foreground ring-offset-1 ring-offset-surface" : ""
+                            }`}
                           >
                             {Number(date.slice(8))}
                           </Ring>
@@ -298,7 +300,7 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
                       );
                     })}
                 </div>
-                <p className="px-2 pb-1 pt-2 text-xs text-muted">
+                <p className="px-3 pb-1 pt-2 text-xs text-muted min-[360px]:px-2">
                   Обводка показывает, сколько привычек выполнено. Зелёный день — выполнено всё. Нажмите на день, чтобы
                   открыть его.
                 </p>
@@ -381,7 +383,7 @@ function WeekStrip({
   const week = weekWindow(day, today);
   const isCurrentWeek = week[6] === today;
   return (
-    <section className="flex flex-col gap-1 rounded-3xl border border-border bg-surface p-3">
+    <section className="flex flex-col gap-1 rounded-3xl border border-border bg-surface px-0.5 py-2 min-[360px]:p-3">
       <div className="flex items-center justify-between">
         <Button variant="ghost" className="px-4" onClick={() => onPick(addDays(day, -7))} aria-label="Предыдущие 7 дней">
           ‹
@@ -397,7 +399,7 @@ function WeekStrip({
           ›
         </Button>
       </div>
-      <div className="grid grid-cols-7 gap-1" role="radiogroup" aria-label="День">
+      <div className="grid grid-cols-7" role="radiogroup" aria-label="День">
         {week.map((d) => {
           const p = dayProgress(habits, checks, d);
           return (
@@ -501,7 +503,7 @@ function HabitDetail({
             onNext={isCurrentMonth ? null : () => shift(1)}
           />
           <WeekdayRow />
-          <div className="grid grid-cols-7 gap-1">
+          <div className="grid grid-cols-7">
             {monthGrid(view.year, view.month)
               .flat()
               .map((date, i) => {
@@ -516,14 +518,18 @@ function HabitDetail({
                     aria-pressed={done}
                     aria-label={`${formatDayMonth(date)}${date === today ? ", сегодня" : ""}`}
                     onClick={() => onToggle(date)}
-                    className={`relative flex aspect-square items-center justify-center rounded-full border text-sm tabular-nums transition ${
-                      done ? "border-accent bg-accent font-semibold text-accent-foreground" : "border-border bg-surface"
-                    } ${future ? "opacity-40" : ""}`}
+                    className={`p-0.5 text-sm tabular-nums ${future ? "opacity-40" : ""}`}
                   >
-                    {Number(date.slice(8))}
-                    {date === today && (
-                      <span className="absolute -inset-0.5 rounded-full border-2 border-foreground/70" aria-hidden />
-                    )}
+                    <span
+                      className={`relative flex aspect-square items-center justify-center rounded-full border transition ${
+                        done ? "border-accent bg-accent font-semibold text-accent-foreground" : "border-border bg-surface"
+                      }`}
+                    >
+                      {Number(date.slice(8))}
+                      {date === today && (
+                        <span className="absolute -inset-0.5 rounded-full border-2 border-foreground/70" aria-hidden />
+                      )}
+                    </span>
                   </button>
                 );
               })}
@@ -600,7 +606,7 @@ function EmojiPicker({ emojis, value, onChange }: { emojis: string[]; value: str
   return (
     <div className="flex flex-col gap-2">
       <span className="text-sm text-muted">Значок</span>
-      <div className="grid grid-cols-6 gap-2" role="radiogroup" aria-label="Значок">
+      <div className="grid grid-cols-5 gap-2 min-[360px]:grid-cols-6" role="radiogroup" aria-label="Значок">
         {emojis.map((e) => (
           <button
             key={e}

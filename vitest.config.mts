@@ -3,4 +3,6 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  // Сквозные тесты из e2e/ запускает Playwright, а не Vitest.
+  test: { include: ["src/**/*.test.ts"] },
 });

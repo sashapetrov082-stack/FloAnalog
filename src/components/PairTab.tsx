@@ -469,6 +469,10 @@ function OwnerActive({
           <div aria-busy className="h-40" />
         )}
         <p className="mt-2 text-sm text-muted">Личные заметки партнёр не увидит никогда.</p>
+        <p className="text-sm text-muted">
+          Прогноз месячных косвенно показывает и фертильные дни: их можно примерно высчитать от даты следующих
+          месячных, даже когда «Фертильные дни и овуляция» выключены.
+        </p>
         {error && <p className="text-sm text-warning">{error}</p>}
       </Card>
 

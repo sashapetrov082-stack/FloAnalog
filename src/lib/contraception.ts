@@ -4,6 +4,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ContraceptionSettings, Method, PillRegimen } from "@/lib/cycle/contraception";
 import type { IsoDate } from "@/lib/cycle/dates";
+import { fetchAll } from "@/lib/sync/remote";
 
 export interface ContraceptionConfig extends ContraceptionSettings {
   remindersOn: boolean;
@@ -89,6 +90,9 @@ export async function setTaken(sb: SupabaseClient, userId: string, date: IsoDate
 /** Всё о контрацепции — для «Скачать мои данные». */
 export async function exportContraception(sb: SupabaseClient) {
   const settings = await getContraception(sb);
-  const log = check(await sb.from("contraception_log").select("date, taken_at").order("date"));
+  // Отметок за несколько лет больше тысячи — читаем все, а не первую порцию.
+  const log = await fetchAll<{ date: IsoDate; taken_at: string }>((from, to) =>
+    sb.from("contraception_log").select("date, taken_at", { count: "exact" }).order("date").range(from, to),
+  );
   return { settings, log: log ?? [] };
 }

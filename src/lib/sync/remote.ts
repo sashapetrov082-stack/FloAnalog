@@ -4,7 +4,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GuestData } from "@/lib/guest/store";
 import { parseGuestData, parseMode, parseTemperature } from "@/lib/guest/store";
-import type { DayLogs } from "@/lib/journal";
+import type { DayLog, DayLogs } from "@/lib/journal";
 import type { SyncOps } from "./diff";
 
 function check<T>(result: { data: T; error: { message: string } | null }): T {
@@ -23,32 +23,88 @@ function missingTable(error: { code?: string } | null): boolean {
   return error?.code === "42P01" || error?.code === "PGRST205";
 }
 
+/** Сколько строк просим за один запрос. Сервер может отдать и меньше — поэтому сверяемся с общим числом. */
+export const PAGE_SIZE = 1000;
+
+interface Page<T> {
+  data: T[] | null;
+  error: { message: string; code?: string } | null;
+  count: number | null;
+}
+
+/**
+ * Все строки запроса. Сервер отдаёт не больше 1000 строк за раз, поэтому читаем частями,
+ * пока не наберётся общее число. Запрос должен идти с `{ count: "exact" }` и постоянным порядком строк.
+ * null — таблицы ещё нет (не выполнена миграция).
+ */
+export async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<Page<T>>): Promise<T[] | null> {
+  const all: T[] = [];
+  for (;;) {
+    const result = await page(all.length, all.length + PAGE_SIZE - 1);
+    if (missingTable(result.error)) return null;
+    const chunk = rows(result);
+    all.push(...chunk);
+    if (chunk.length === 0 || all.length >= (result.count ?? Infinity)) return all;
+  }
+}
+
 async function fetchHabits(sb: SupabaseClient, userId: string): Promise<Pick<GuestData, "habits" | "habitChecks">> {
   const [habits, checks] = await Promise.all([
+    // Привычек не больше двадцати — здесь хватает одного запроса.
     sb.from("habits").select("id, name, emoji, goal, position").eq("user_id", userId),
-    sb.from("habit_checks").select("habit_id, date").eq("user_id", userId),
+    fetchAll<{ habit_id: string; date: string }>((from, to) =>
+      sb
+        .from("habit_checks")
+        .select("habit_id, date", { count: "exact" })
+        .eq("user_id", userId)
+        .order("date")
+        .order("habit_id")
+        .range(from, to),
+    ),
   ]);
-  if (missingTable(habits.error) || missingTable(checks.error)) return {};
+  if (missingTable(habits.error) || checks === null) return {};
   const habitChecks: Record<string, string[]> = {};
-  for (const c of rows(checks)) (habitChecks[c.date] ??= []).push(c.habit_id);
+  for (const c of checks) (habitChecks[c.date] ??= []).push(c.habit_id);
   return { habits: rows(habits), habitChecks };
 }
 
+function required<T>(list: T[] | null): T[] {
+  if (list === null) throw new Error("На сервере нет нужной таблицы");
+  return list;
+}
+
 export async function fetchAccountData(sb: SupabaseClient, userId: string): Promise<GuestData> {
-  // MVP: одного запроса хватает на годы записей (лимит сервера — 1000 строк на запрос).
   const [profile, periods, logs, habits] = await Promise.all([
     sb.from("profiles").select("*").eq("id", userId).single(),
-    sb.from("periods").select("start_date, end_date").eq("user_id", userId).order("start_date"),
-    sb
-      .from("day_logs")
-      .select("date, flow, symptoms, moods, note, temperature, ovulation_test")
-      .eq("user_id", userId)
-      .order("date"),
+    fetchAll<{ start_date: string; end_date: string | null }>((from, to) =>
+      sb
+        .from("periods")
+        .select("start_date, end_date", { count: "exact" })
+        .eq("user_id", userId)
+        .order("start_date")
+        .range(from, to),
+    ),
+    fetchAll<{
+      date: string;
+      flow: DayLog["flow"];
+      symptoms: string[] | null;
+      moods: string[] | null;
+      note: string | null;
+      temperature: unknown;
+      ovulation_test: DayLog["ovulationTest"];
+    }>((from, to) =>
+      sb
+        .from("day_logs")
+        .select("date, flow, symptoms, moods, note, temperature, ovulation_test", { count: "exact" })
+        .eq("user_id", userId)
+        .order("date")
+        .range(from, to),
+    ),
     fetchHabits(sb, userId),
   ]);
   const p = rows(profile);
   const dayLogs: DayLogs = {};
-  for (const l of rows(logs)) {
+  for (const l of required(logs)) {
     dayLogs[l.date] = {
       flow: l.flow,
       symptoms: l.symptoms ?? [],
@@ -67,7 +123,7 @@ export async function fetchAccountData(sb: SupabaseClient, userId: string): Prom
       mode: parseMode(p.mode),
       pregnancyLmp: p.pregnancy_lmp ?? null,
     },
-    periods: rows(periods).map((r) => ({ start: r.start_date, end: r.end_date })),
+    periods: required(periods).map((r) => ({ start: r.start_date, end: r.end_date })),
     dayLogs,
     ...habits,
   });

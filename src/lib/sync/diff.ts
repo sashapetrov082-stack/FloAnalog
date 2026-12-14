@@ -1,7 +1,7 @@
 // Синхронизация с аккаунтом: что поменялось и как объединить гостевые данные.
 // Чистые функции без сети — их легко тестировать.
 
-import { diffDays, type IsoDate } from "@/lib/cycle/dates";
+import { compareDates, diffDays, type IsoDate } from "@/lib/cycle/dates";
 import type { Period } from "@/lib/cycle/predict";
 import type { GuestData, GuestSettings } from "@/lib/guest/store";
 import type { Habit } from "@/lib/habits";
@@ -117,6 +117,44 @@ export function mergeGuestIntoAccount(account: GuestData, guest: GuestData): Gue
     periods,
     dayLogs: { ...guest.dayLogs, ...account.dayLogs },
     ...mergeHabits(account, guest),
+  };
+}
+
+/**
+ * Переносит на свежие данные сервера то, что изменилось на устройстве между `base` и `local`.
+ * Всё остальное берётся с сервера — поэтому удалённое на другом устройстве не возвращается.
+ */
+export function applyLocalChanges(base: GuestData, local: GuestData, remote: GuestData): GuestData {
+  const ops = diffData(base, local);
+
+  const periods = new Map(remote.periods.map((p) => [p.start, p]));
+  for (const start of ops.deletePeriodStarts) periods.delete(start);
+  for (const p of ops.upsertPeriods) periods.set(p.start, p);
+
+  const dayLogs = { ...remote.dayLogs };
+  for (const date of ops.deleteLogDates) delete dayLogs[date];
+  for (const [date, log] of ops.upsertLogs) dayLogs[date] = log;
+
+  const habits = new Map((remote.habits ?? []).map((h) => [h.id, h]));
+  for (const id of ops.deleteHabitIds) habits.delete(id);
+  for (const h of ops.upsertHabits) habits.set(h.id, h);
+
+  const pairs = checkPairs(remote);
+  for (const [id, date] of ops.removeChecks) pairs.delete(`${id}|${date}`);
+  for (const [id, date] of ops.addChecks) pairs.add(`${id}|${date}`);
+  const habitChecks: Record<IsoDate, string[]> = {};
+  for (const key of pairs) {
+    const [id, date] = toPair(key);
+    // Отметка привычки, которой на сервере уже нет, никуда не идёт.
+    if (habits.has(id)) (habitChecks[date] ??= []).push(id);
+  }
+
+  return {
+    version: 2,
+    settings: ops.settings ?? remote.settings,
+    periods: [...periods.values()].sort((a, b) => compareDates(a.start, b.start)),
+    dayLogs,
+    ...(habits.size ? { habits: [...habits.values()], habitChecks } : {}),
   };
 }
 
