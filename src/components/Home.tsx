@@ -390,7 +390,7 @@ export function Home({
                 type="button"
                 aria-current={shownTab === t.id ? "page" : undefined}
                 onClick={() => setTab(t.id)}
-                className={`flex min-h-16 w-full flex-col items-center justify-center gap-1 pb-2 pt-2.5 text-[11px] leading-none tracking-tight min-[380px]:text-xs ${
+                className={`flex min-h-16 w-full flex-col items-center justify-center gap-1 pb-2 pt-2.5 text-[11px] leading-none tracking-tight max-[339px]:text-[10px] min-[380px]:text-xs ${
                   shownTab === t.id ? "font-semibold text-accent" : "text-muted"
                 }`}
               >
