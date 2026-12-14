@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { monthGrid } from "@/lib/cycle/calendar";
 import { addDays, compareDates, type IsoDate } from "@/lib/cycle/dates";
-import { formatDayMonth, formatMonthTitle } from "@/lib/format";
+import { formatDayMonth, formatLong, formatMonthTitle, formatRange, pluralDays } from "@/lib/format";
 import type { GuestData } from "@/lib/guest/store";
 import {
+  dayProgress,
   HABIT_EMOJIS,
   HABIT_NAME_MAX,
   HABIT_TEMPLATES,
@@ -14,44 +16,95 @@ import {
   monthSummary,
   moveHabit,
   removeHabit,
+  shiftMonth,
   sortHabits,
-  streak,
   toggleCheck,
+  totalChecks,
+  weekdayIndex,
+  weekWindow,
   type Habit,
   type HabitChecks,
 } from "@/lib/habits";
-import { Button, Card } from "./ui";
+import { Button } from "./ui";
 
-const WEEKDAY = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-function weekday(date: IsoDate): string {
-  // 1 января 2024 — понедельник.
-  const d = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse("2024-01-01T00:00:00Z")) / 86_400_000);
-  return WEEKDAY[((d % 7) + 7) % 7];
+type NewHabit = Pick<Habit, "name" | "emoji" | "goal">;
+
+function monthOf(date: IsoDate): { year: number; month: number } {
+  return { year: Number(date.slice(0, 4)), month: Number(date.slice(5, 7)) };
 }
 
-function pct(v: number | null): string {
-  return v === null ? "—" : `${Math.round(v * 100)}%`;
+function dayTitle(date: IsoDate, today: IsoDate): string {
+  if (date === today) return `Сегодня, ${formatDayMonth(date)}`;
+  if (date === addDays(today, -1)) return `Вчера, ${formatDayMonth(date)}`;
+  return formatLong(date);
 }
 
-/** Цвет прогресса к цели: достигнута, половина, меньше половины. */
-function progressClass(ratio: number): string {
-  return ratio >= 1 ? "bg-fertile" : ratio >= 0.5 ? "bg-warning/60" : "bg-period/50";
+/** Закрытие по Esc и блокировка прокрутки фона, пока открыто окно. */
+function useDialog(onClose: () => void) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [onClose]);
 }
 
-const WEEK_TINT = ["bg-period-soft/60", "bg-fertile-soft/60"];
+/** Кружок дня: обводка заполняется по доле выполненного, полностью выполненный день — зелёный. */
+function Ring({ value, className = "", children }: { value: number | null; className?: string; children: ReactNode }) {
+  const full = value !== null && value >= 1;
+  return (
+    <span
+      className={`relative flex aspect-square items-center justify-center rounded-full tabular-nums ${
+        full ? "bg-fertile font-semibold text-white" : ""
+      } ${className}`}
+      style={full ? undefined : { background: `conic-gradient(var(--accent) ${(value ?? 0) * 360}deg, var(--border) 0)` }}
+    >
+      {!full && <span className="absolute inset-[3px] rounded-full bg-surface" aria-hidden />}
+      <span className="relative">{children}</span>
+    </span>
+  );
+}
 
-function newId(): string {
-  return crypto.randomUUID();
+function MonthNav({ title, onPrev, onNext }: { title: string; onPrev: () => void; onNext: (() => void) | null }) {
+  return (
+    <div className="flex items-center justify-between">
+      <Button variant="ghost" className="px-4" onClick={onPrev} aria-label="Предыдущий месяц">
+        ‹
+      </Button>
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <Button variant="ghost" className="px-4" disabled={!onNext} onClick={onNext ?? undefined} aria-label="Следующий месяц">
+        ›
+      </Button>
+    </div>
+  );
+}
+
+function WeekdayRow() {
+  return (
+    <div className="grid grid-cols-7 gap-1 text-center text-xs text-muted" aria-hidden>
+      {WEEKDAYS.map((d) => (
+        <div key={d} className="py-1">
+          {d}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function HabitsTab({ data, today, onChange }: { data: GuestData; today: IsoDate; onChange: (d: GuestData) => void }) {
   const habits = useMemo(() => sortHabits(data.habits ?? []), [data.habits]);
   const checks = useMemo(() => data.habitChecks ?? {}, [data.habitChecks]);
-  const [view, setView] = useState(() => ({ year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) }));
+  // Один выбранный день на весь экран: от него считаются и неделя, и месяц.
   const [day, setDay] = useState<IsoDate>(today);
-  const [editing, setEditing] = useState(false);
-  const [bar, setBar] = useState<IsoDate | null>(null);
+  const [mode, setMode] = useState<"day" | "month">("day");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const save = (next: { habits?: Habit[]; checks?: HabitChecks }) =>
     onChange({ ...data, habits: next.habits ?? habits, habitChecks: next.checks ?? checks });
@@ -59,399 +112,622 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
     if (compareDates(date, today) > 0) return;
     save({ checks: toggleCheck(checks, date, id) });
   };
+  const pick = (date: IsoDate) => setDay(compareDates(date, today) > 0 ? today : date);
+  const add = (h: NewHabit) => {
+    if (habits.length >= MAX_HABITS) return;
+    const position = Math.min(999, habits.reduce((max, x) => Math.max(max, x.position), -1) + 1);
+    save({ habits: [...habits, { id: crypto.randomUUID(), ...h, position }] });
+  };
+
+  const view = monthOf(day);
   const summary = useMemo(
     () => monthSummary(habits, checks, view.year, view.month, today),
-    [habits, checks, view, today],
+    [habits, checks, view.year, view.month, today],
   );
-  const shift = (delta: number) =>
-    setView(({ year, month }) => {
-      const m = month - 1 + delta;
-      return { year: year + Math.floor(m / 12), month: (((m % 12) + 12) % 12) + 1 };
-    });
-
-  if (editing || habits.length === 0) {
-    return (
-      <HabitEditor
-        habits={habits}
-        onSave={(next, removed) => {
-          let c = checks;
-          let h = next;
-          for (const id of removed) ({ habits: h, checks: c } = removeHabit(h, c, id));
-          save({ habits: h, checks: c });
-          setEditing(false);
-        }}
-        onCancel={habits.length ? () => setEditing(false) : null}
-      />
-    );
-  }
-
-  const week = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
-  const barDay = bar ? summary.days.find((d) => d.date === bar) : null;
+  const progress = dayProgress(habits, checks, day);
+  const opened = habits.find((h) => h.id === openId);
 
   return (
     <>
-      <header className="flex items-end justify-between gap-2">
-        <div>
+      <header className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
           <p className="text-sm text-muted">Привычки</p>
-          <h1 className="text-2xl font-semibold">Отметки за день</h1>
+          <h1 className="text-2xl font-semibold first-letter:uppercase">
+            {habits.length === 0
+              ? "Трекер привычек"
+              : mode === "day"
+                ? dayTitle(day, today)
+                : formatMonthTitle(view.year, view.month)}
+          </h1>
         </div>
-        <Button variant="ghost" className="px-3" onClick={() => setEditing(true)}>
-          Изменить
-        </Button>
+        {habits.length > 0 && (
+          <button
+            type="button"
+            aria-label="Добавить привычку"
+            onClick={() => setAdding(true)}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-2xl leading-none text-accent-foreground"
+          >
+            +
+          </button>
+        )}
       </header>
 
-      <Card className="flex flex-col gap-3">
-        <div className="flex gap-1.5" role="radiogroup" aria-label="День">
-          {week.map((d) => (
+      {habits.length === 0 ? (
+        <section className="flex flex-col gap-4 rounded-3xl border border-border bg-surface p-5">
+          <p className="text-base">
+            Выберите, что хотите делать регулярно, и отмечайте каждый день одним нажатием. Здесь будет видно, как идёт
+            неделя и месяц.
+          </p>
+          <Button onClick={() => setAdding(true)}>Добавить привычки</Button>
+        </section>
+      ) : (
+        <>
+          <div className="flex min-h-11 items-center justify-between gap-3">
+            {mode === "month" ? (
+              <p className="text-base text-muted">
+                {summary.percent === null ? "Отметок пока нет" : `Выполнено ${Math.round(summary.percent * 100)}%`}
+              </p>
+            ) : progress.done === progress.total ? (
+              <p className="text-base font-medium text-fertile">
+                Всё выполнено · {progress.done} из {progress.total}
+              </p>
+            ) : (
+              <p className="text-base text-muted">
+                Выполнено {progress.done} из {progress.total}
+              </p>
+            )}
+            {day !== today && (
+              <button
+                type="button"
+                onClick={() => setDay(today)}
+                className="min-h-11 shrink-0 rounded-full border border-border bg-surface px-4 text-sm"
+              >
+                К сегодняшнему дню
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 rounded-2xl bg-border/60 p-1" role="tablist" aria-label="Вид">
+            {(["day", "month"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                onClick={() => setMode(m)}
+                className={`min-h-10 rounded-xl text-sm font-medium transition ${
+                  mode === m ? "bg-surface text-foreground shadow-sm" : "text-muted"
+                }`}
+              >
+                {m === "day" ? "День" : "Месяц"}
+              </button>
+            ))}
+          </div>
+
+          {mode === "day" ? (
+            <>
+              <WeekStrip habits={habits} checks={checks} day={day} today={today} onPick={pick} />
+              <ul className="flex flex-col rounded-3xl border border-border bg-surface">
+                {habits.map((h) => {
+                  const done = isChecked(checks, day, h.id);
+                  const stats = habitMonthStats(h, checks, view.year, view.month, today);
+                  return (
+                    <li key={h.id} className="flex items-stretch border-b border-border last:border-0">
+                      <button
+                        type="button"
+                        aria-pressed={done}
+                        onClick={() => toggle(day, h.id)}
+                        className="flex min-h-16 min-w-0 flex-1 items-center gap-3 py-2 pl-4 text-left"
+                      >
+                        <span
+                          aria-hidden
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 text-lg font-bold transition ${
+                            done ? "border-accent bg-accent text-accent-foreground" : "border-muted/50"
+                          }`}
+                        >
+                          {done ? "✓" : ""}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className={`block truncate text-base ${done ? "text-muted" : ""}`}>
+                            <span aria-hidden>{h.emoji || "✅"} </span>
+                            {h.name}
+                          </span>
+                          <span className="block truncate text-xs text-muted">
+                            {stats.done} из {stats.goal} за месяц
+                            {stats.streak > 1 ? ` · серия ${pluralDays(stats.streak)} 🔥` : ""}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${h.name}: история и настройки`}
+                        onClick={() => setOpenId(h.id)}
+                        className="flex w-12 shrink-0 items-center justify-center text-2xl text-muted"
+                      >
+                        ›
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="px-1 text-sm text-muted">
+                Нажмите на привычку, чтобы отметить. Стрелка справа — история, цель и настройки.
+              </p>
+            </>
+          ) : (
+            <>
+              <section className="flex flex-col gap-2 rounded-3xl border border-border bg-surface p-3">
+                <MonthNav
+                  title={formatMonthTitle(view.year, view.month)}
+                  onPrev={() => pick(shiftMonth(day, -1))}
+                  onNext={day.slice(0, 7) === today.slice(0, 7) ? null : () => pick(shiftMonth(day, 1))}
+                />
+                <WeekdayRow />
+                <div className="grid grid-cols-7 gap-1">
+                  {monthGrid(view.year, view.month)
+                    .flat()
+                    .map((date, i) => {
+                      if (!date) return <div key={`empty-${i}`} />;
+                      const future = compareDates(date, today) > 0;
+                      const p = dayProgress(habits, checks, date);
+                      return (
+                        <button
+                          key={date}
+                          type="button"
+                          disabled={future}
+                          aria-label={`${formatDayMonth(date)}${future ? "" : `: ${p.done} из ${p.total}`}${date === today ? ", сегодня" : ""}`}
+                          aria-pressed={date === day}
+                          onClick={() => {
+                            pick(date);
+                            setMode("day");
+                          }}
+                          className={`rounded-full text-sm ${future ? "opacity-40" : ""} ${
+                            date === day ? "ring-2 ring-foreground ring-offset-2 ring-offset-surface" : ""
+                          }`}
+                        >
+                          <Ring
+                            value={future ? null : p.done / p.total}
+                            className={date === today ? "font-bold" : ""}
+                          >
+                            {Number(date.slice(8))}
+                          </Ring>
+                        </button>
+                      );
+                    })}
+                </div>
+                <p className="px-2 pb-1 pt-2 text-xs text-muted">
+                  Обводка показывает, сколько привычек выполнено. Зелёный день — выполнено всё. Нажмите на день, чтобы
+                  открыть его.
+                </p>
+              </section>
+
+              <ul className="flex flex-col rounded-3xl border border-border bg-surface">
+                {habits.map((h) => {
+                  const s = habitMonthStats(h, checks, view.year, view.month, today);
+                  return (
+                    <li key={h.id} className="border-b border-border last:border-0">
+                      <button
+                        type="button"
+                        aria-label={`${h.name}: ${s.done} из ${s.goal} за месяц, история и настройки`}
+                        onClick={() => setOpenId(h.id)}
+                        className="flex min-h-16 w-full flex-col justify-center gap-1.5 px-4 py-3 text-left"
+                      >
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 truncate text-base">
+                            <span aria-hidden>{h.emoji || "✅"} </span>
+                            {h.name}
+                          </span>
+                          <span className="shrink-0 text-sm tabular-nums text-muted">
+                            {s.done} из {s.goal} ›
+                          </span>
+                        </span>
+                        <span className="block h-2 w-full overflow-hidden rounded-full bg-border">
+                          <span
+                            className={`block h-full rounded-full ${s.ratio >= 1 ? "bg-fertile" : "bg-accent"}`}
+                            style={{ width: `${Math.min(100, s.ratio * 100)}%` }}
+                          />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+
+      {opened && (
+        <HabitDetail
+          key={opened.id}
+          habit={opened}
+          index={habits.indexOf(opened)}
+          count={habits.length}
+          checks={checks}
+          today={today}
+          initialMonth={view}
+          onToggle={(date) => toggle(date, opened.id)}
+          onUpdate={(patch) => save({ habits: habits.map((h) => (h.id === opened.id ? { ...h, ...patch } : h)) })}
+          onMove={(delta) => save({ habits: moveHabit(habits, opened.id, delta) })}
+          onRemove={() => {
+            save(removeHabit(habits, checks, opened.id));
+            setOpenId(null);
+          }}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+      {adding && <AddHabitDialog habits={habits} onAdd={add} onClose={() => setAdding(false)} />}
+    </>
+  );
+}
+
+/** Семь дней вокруг выбранного: последняя лента заканчивается сегодня, назад листается по семь дней. */
+function WeekStrip({
+  habits,
+  checks,
+  day,
+  today,
+  onPick,
+}: {
+  habits: Habit[];
+  checks: HabitChecks;
+  day: IsoDate;
+  today: IsoDate;
+  onPick: (date: IsoDate) => void;
+}) {
+  const week = weekWindow(day, today);
+  const isCurrentWeek = week[6] === today;
+  return (
+    <section className="flex flex-col gap-1 rounded-3xl border border-border bg-surface p-3">
+      <div className="flex items-center justify-between">
+        <Button variant="ghost" className="px-4" onClick={() => onPick(addDays(day, -7))} aria-label="Предыдущие 7 дней">
+          ‹
+        </Button>
+        <p className="text-sm font-medium">{formatRange(week[0], week[6])}</p>
+        <Button
+          variant="ghost"
+          className="px-4"
+          disabled={isCurrentWeek}
+          onClick={() => onPick(addDays(day, 7))}
+          aria-label="Следующие 7 дней"
+        >
+          ›
+        </Button>
+      </div>
+      <div className="grid grid-cols-7 gap-1" role="radiogroup" aria-label="День">
+        {week.map((d) => {
+          const p = dayProgress(habits, checks, d);
+          return (
             <button
               key={d}
               type="button"
               role="radio"
               aria-checked={d === day}
-              aria-label={formatDayMonth(d)}
-              onClick={() => setDay(d)}
-              className={`flex flex-1 flex-col items-center rounded-2xl py-1.5 text-xs ${
-                d === day ? "bg-accent text-accent-foreground" : "bg-background text-muted"
+              aria-label={`${formatDayMonth(d)}: ${p.done} из ${p.total}${d === today ? ", сегодня" : ""}`}
+              onClick={() => onPick(d)}
+              className={`flex flex-col items-center gap-1 rounded-2xl px-0.5 pb-1.5 pt-1 text-xs ${
+                d === day ? "bg-period-soft font-semibold" : "text-muted"
               }`}
             >
-              <span>{weekday(d)}</span>
-              <span className="text-base font-semibold tabular-nums">{Number(d.slice(8))}</span>
+              <span className={d === today ? "font-bold text-accent" : ""}>{WEEKDAYS[weekdayIndex(d)]}</span>
+              <Ring value={p.done / p.total} className="w-full max-w-9 text-sm text-foreground">
+                {Number(d.slice(8))}
+              </Ring>
             </button>
-          ))}
-        </div>
-        <ul className="flex flex-col">
-          {habits.map((h) => {
-            const done = isChecked(checks, day, h.id);
-            const s = streak(checks, h.id, today);
-            return (
-              <li key={h.id} className="border-b border-border last:border-0">
-                <button
-                  type="button"
-                  aria-pressed={done}
-                  onClick={() => toggle(day, h.id)}
-                  className="flex min-h-14 w-full items-center gap-3 py-2 text-left"
-                >
-                  <span className="text-xl" aria-hidden>
-                    {h.emoji || "✅"}
-                  </span>
-                  <span className="flex-1">
-                    <span className="block text-base">{h.name}</span>
-                    {s > 1 && <span className="block text-xs text-muted">серия {s} дн. 🔥</span>}
-                  </span>
-                  <span
-                    aria-hidden
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl border-2 text-lg font-bold transition ${
-                      done ? "border-accent bg-accent text-accent-foreground" : "border-border"
-                    }`}
-                  >
-                    {done ? "✓" : ""}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </Card>
-
-      <Card className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <Button variant="ghost" className="px-3" onClick={() => shift(-1)} aria-label="Предыдущий месяц">
-            ‹
-          </Button>
-          <div className="text-center">
-            <h2 className="text-lg font-semibold">{formatMonthTitle(view.year, view.month)}</h2>
-            <p className="text-sm text-muted">выполнено {pct(summary.percent)}</p>
-          </div>
-          <Button variant="ghost" className="px-3" onClick={() => shift(1)} aria-label="Следующий месяц">
-            ›
-          </Button>
-        </div>
-
-        {/* Процент выполненного по дням; дни на 100% — зелёные с огоньком. */}
-        <figure className="flex flex-col gap-1">
-          <figcaption className="h-5 text-center text-sm tabular-nums text-muted" aria-live="polite">
-            {barDay ? `${formatDayMonth(barDay.date)} · ${pct(barDay.percent)}` : "Нажмите на столбик, чтобы увидеть день"}
-          </figcaption>
-          <div className="flex h-24 items-end gap-[2px] border-b border-border" role="group" aria-label="Выполнение по дням">
-            {summary.days.map((d) => (
-              <button
-                key={d.date}
-                type="button"
-                aria-label={`${formatDayMonth(d.date)}: ${pct(d.percent)}`}
-                onClick={() => setBar(d.date === bar ? null : d.date)}
-                className="relative flex h-full flex-1 flex-col justify-end"
-              >
-                {d.percent === 1 && (
-                  <span className="absolute -top-1 left-1/2 -translate-x-1/2 text-[9px]" aria-hidden>
-                    🔥
-                  </span>
-                )}
-                <span
-                  className={`block w-full rounded-t-[3px] ${
-                    d.percent === 1 ? "bg-fertile" : "bg-period/45"
-                  } ${d.date === bar ? "outline outline-2 outline-foreground/60" : ""}`}
-                  style={{ height: `${Math.max(d.percent ? 4 : 0, (d.percent ?? 0) * 84)}%` }}
-                />
-              </button>
-            ))}
-          </div>
-        </figure>
-
-        <ul className="flex flex-wrap gap-1.5 text-xs">
-          {summary.weeks.map((w, i) => (
-            <li key={w.index} className={`rounded-full px-2.5 py-1 ${WEEK_TINT[i % 2]}`}>
-              {w.index} нед. · {pct(w.percent)}
-            </li>
-          ))}
-        </ul>
-
-        <MonthGrid habits={habits} checks={checks} days={summary.days.map((d) => d.date)} today={today} onToggle={toggle} />
-
-        <ul className="flex flex-col gap-3">
-          {habits.map((h) => {
-            const s = habitMonthStats(h, checks, view.year, view.month, today);
-            return (
-              <li key={h.id} className="flex flex-col gap-1">
-                <div className="flex items-baseline justify-between gap-2 text-sm">
-                  <span>
-                    {h.emoji} {h.name}
-                  </span>
-                  <span className="tabular-nums text-muted">
-                    {s.done}/{s.goal} · {Math.round(s.ratio * 100)}%{s.streak > 1 ? ` · серия ${s.streak}` : ""}
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-border">
-                  <div className={`h-full rounded-full ${progressClass(s.ratio)}`} style={{ width: `${Math.min(100, s.ratio * 100)}%` }} />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </Card>
-    </>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
-/** Таблица месяца как в Excel: привычки по строкам, дни по столбцам. Листается вбок, названия на месте. */
-function MonthGrid({
-  habits,
+/** Экран одной привычки: её календарь, серия, цель, название, значок, порядок и удаление. Сохраняется сразу. */
+function HabitDetail({
+  habit,
+  index,
+  count,
   checks,
-  days,
   today,
+  initialMonth,
   onToggle,
+  onUpdate,
+  onMove,
+  onRemove,
+  onClose,
 }: {
-  habits: Habit[];
+  habit: Habit;
+  index: number;
+  count: number;
   checks: HabitChecks;
-  days: IsoDate[];
   today: IsoDate;
-  onToggle: (date: IsoDate, id: string) => void;
+  initialMonth: { year: number; month: number };
+  onToggle: (date: IsoDate) => void;
+  onUpdate: (patch: Partial<Habit>) => void;
+  onMove: (delta: -1 | 1) => void;
+  onRemove: () => void;
+  onClose: () => void;
 }) {
+  useDialog(onClose);
+  const [view, setView] = useState(initialMonth);
+  const [name, setName] = useState(habit.name);
+  const [confirming, setConfirming] = useState(false);
+  const stats = habitMonthStats(habit, checks, view.year, view.month, today);
+  const total = totalChecks(checks, habit.id);
+  const current = monthOf(today);
+  const isCurrentMonth = view.year === current.year && view.month === current.month;
+  const shift = (delta: number) =>
+    setView(({ year, month }) => {
+      const m = year * 12 + month - 1 + delta;
+      return { year: Math.floor(m / 12), month: (m % 12) + 1 };
+    });
+  const emojis = [...new Set([habit.emoji, ...HABIT_EMOJIS])].filter(Boolean);
+
   return (
-    <div className="-mx-5 overflow-x-auto px-5">
-      <table className="border-separate border-spacing-0 text-xs">
-        <thead>
-          <tr>
-            <th className="sticky left-0 z-10 bg-surface" />
-            {days.map((d, i) => (
-              <th
-                key={d}
-                className={`px-0.5 pb-1 font-normal ${WEEK_TINT[Math.floor(i / 7) % 2]} ${i === 0 ? "rounded-tl-lg" : ""}`}
-              >
-                <span className={`block tabular-nums ${d === today ? "font-bold text-accent" : ""}`}>{Number(d.slice(8))}</span>
-                <span className="block text-[10px] text-muted">{weekday(d)}</span>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {habits.map((h) => (
-            <tr key={h.id}>
-              <th
-                scope="row"
-                className="sticky left-0 z-10 max-w-28 truncate bg-surface pr-2 text-left font-normal"
-                title={h.name}
-              >
-                {h.emoji} {h.name}
-              </th>
-              {days.map((d, i) => {
-                const done = isChecked(checks, d, h.id);
-                const future = compareDates(d, today) > 0;
+    <div role="dialog" aria-modal aria-label={habit.name} className="fixed inset-0 z-20 overflow-y-auto bg-background">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-28 pt-6">
+        <header className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-sm text-muted">Привычка</p>
+            <h1 className="text-2xl font-semibold">
+              <span aria-hidden>{habit.emoji || "✅"} </span>
+              {habit.name}
+            </h1>
+          </div>
+          <Button variant="ghost" className="-mr-3 px-3" onClick={onClose} aria-label="Закрыть">
+            ✕
+          </Button>
+        </header>
+
+        <dl className="grid grid-cols-3 gap-2 text-center">
+          {[
+            ["Серия", pluralDays(stats.streak)],
+            ["За месяц", `${stats.done} из ${stats.goal}`],
+            ["Всего", pluralDays(total)],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-2xl border border-border bg-surface px-1 py-3">
+              <dt className="text-xs text-muted">{label}</dt>
+              <dd className="text-base font-semibold tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <section className="flex flex-col gap-2">
+          <MonthNav
+            title={formatMonthTitle(view.year, view.month)}
+            onPrev={() => shift(-1)}
+            onNext={isCurrentMonth ? null : () => shift(1)}
+          />
+          <WeekdayRow />
+          <div className="grid grid-cols-7 gap-1">
+            {monthGrid(view.year, view.month)
+              .flat()
+              .map((date, i) => {
+                if (!date) return <div key={`empty-${i}`} />;
+                const done = isChecked(checks, date, habit.id);
+                const future = compareDates(date, today) > 0;
                 return (
-                  <td key={d} className={`p-0.5 ${WEEK_TINT[Math.floor(i / 7) % 2]}`}>
-                    <button
-                      type="button"
-                      disabled={future}
-                      aria-pressed={done}
-                      aria-label={`${h.name}, ${formatDayMonth(d)}`}
-                      onClick={() => onToggle(d, h.id)}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md border text-[11px] font-bold ${
-                        done ? "border-accent bg-accent text-accent-foreground" : "border-border bg-surface"
-                      } ${future ? "opacity-40" : ""}`}
-                    >
-                      {done ? "✓" : ""}
-                    </button>
-                  </td>
+                  <button
+                    key={date}
+                    type="button"
+                    disabled={future}
+                    aria-pressed={done}
+                    aria-label={`${formatDayMonth(date)}${date === today ? ", сегодня" : ""}`}
+                    onClick={() => onToggle(date)}
+                    className={`relative flex aspect-square items-center justify-center rounded-full border text-sm tabular-nums transition ${
+                      done ? "border-accent bg-accent font-semibold text-accent-foreground" : "border-border bg-surface"
+                    } ${future ? "opacity-40" : ""}`}
+                  >
+                    {Number(date.slice(8))}
+                    {date === today && (
+                      <span className="absolute -inset-0.5 rounded-full border-2 border-foreground/70" aria-hidden />
+                    )}
+                  </button>
                 );
               })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+          </div>
+          <p className="text-sm text-muted">Нажмите на день, чтобы поставить или снять отметку.</p>
+        </section>
+
+        <section className="flex flex-col gap-5 rounded-3xl border border-border bg-surface p-5">
+          <label className="flex flex-col gap-2">
+            <span className="text-sm text-muted">Название</span>
+            <input
+              value={name}
+              maxLength={HABIT_NAME_MAX}
+              onChange={(e) => {
+                setName(e.target.value);
+                // Пустое название не сохраняем — остаётся прежнее.
+                if (e.target.value.trim()) onUpdate({ name: e.target.value.trim() });
+              }}
+              aria-invalid={!name.trim()}
+              className="h-12 min-w-0 rounded-2xl border border-border bg-surface px-4 text-base"
+            />
+            {!name.trim() && <span className="text-sm text-warning">Название не может быть пустым.</span>}
+          </label>
+          <EmojiPicker emojis={emojis} value={habit.emoji} onChange={(emoji) => onUpdate({ emoji })} />
+          <GoalStepper value={habit.goal} onChange={(goal) => onUpdate({ goal })} />
+          {count > 1 && (
+            <div className="flex flex-col gap-2">
+              <span className="text-sm text-muted">
+                Место в списке: {index + 1} из {count}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="secondary" disabled={index === 0} onClick={() => onMove(-1)}>
+                  ↑ Выше
+                </Button>
+                <Button variant="secondary" disabled={index === count - 1} onClick={() => onMove(1)}>
+                  ↓ Ниже
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {confirming ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">Удалить привычку «{habit.name}» и все её отметки? Это нельзя отменить.</p>
+            <div className="flex gap-2">
+              <Button variant="danger" className="flex-1" onClick={onRemove}>
+                Удалить
+              </Button>
+              <Button variant="secondary" className="flex-1" onClick={() => setConfirming(false)}>
+                Отмена
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Button variant="danger" onClick={() => setConfirming(true)}>
+            Удалить привычку
+          </Button>
+        )}
+      </div>
+
+      <div className="fixed inset-x-0 bottom-0 border-t border-border bg-background/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur">
+        <div className="mx-auto max-w-md">
+          <Button className="w-full" onClick={onClose}>
+            Готово
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
 
-/** Список привычек: добавить, переименовать, цель, порядок, удалить. */
-function HabitEditor({
-  habits,
-  onSave,
-  onCancel,
-}: {
-  habits: Habit[];
-  onSave: (habits: Habit[], removed: string[]) => void;
-  onCancel: (() => void) | null;
-}) {
-  const [list, setList] = useState<Habit[]>(habits);
-  const [removed, setRemoved] = useState<string[]>([]);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const full = list.length >= MAX_HABITS;
-  const add = (h: { name: string; emoji: string; goal: number }) =>
-    !full && setList([...list, { id: newId(), ...h, position: list.length }]);
-  const update = (id: string, patch: Partial<Habit>) => setList(list.map((h) => (h.id === id ? { ...h, ...patch } : h)));
-  const unused = HABIT_TEMPLATES.filter((t) => !list.some((h) => h.name === t.name));
-  const valid = list.every((h) => h.name.trim().length > 0);
+function EmojiPicker({ emojis, value, onChange }: { emojis: string[]; value: string; onChange: (emoji: string) => void }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-sm text-muted">Значок</span>
+      <div className="grid grid-cols-6 gap-2" role="radiogroup" aria-label="Значок">
+        {emojis.map((e) => (
+          <button
+            key={e}
+            type="button"
+            role="radio"
+            aria-checked={e === value}
+            aria-label={e}
+            onClick={() => onChange(e)}
+            className={`flex aspect-square items-center justify-center rounded-2xl border text-xl ${
+              e === value ? "border-accent bg-period-soft" : "border-border bg-surface"
+            }`}
+          >
+            {e}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function GoalStepper({ value, onChange }: { value: number; onChange: (goal: number) => void }) {
+  const button = "h-11 w-11 rounded-2xl border border-border bg-surface text-xl disabled:opacity-40";
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-sm text-muted">Цель</span>
+      <div className="flex items-center gap-3" role="group" aria-label="Цель">
+        <button type="button" className={button} aria-label="Меньше" disabled={value <= 1} onClick={() => onChange(value - 1)}>
+          −
+        </button>
+        <span className="w-8 text-center text-xl font-semibold tabular-nums" aria-live="polite">
+          {value}
+        </span>
+        <button type="button" className={button} aria-label="Больше" disabled={value >= 31} onClick={() => onChange(value + 1)}>
+          +
+        </button>
+        <span className="text-base text-muted">раз в месяц</span>
+      </div>
+    </div>
+  );
+}
+
+/** Новые привычки: готовые — одним нажатием, своя — название, значок и цель. Окно не закрывается после добавления. */
+function AddHabitDialog({ habits, onAdd, onClose }: { habits: Habit[]; onAdd: (h: NewHabit) => void; onClose: () => void }) {
+  useDialog(onClose);
+  const [name, setName] = useState("");
+  const [emoji, setEmoji] = useState("✅");
+  const [goal, setGoal] = useState(31);
+  const [added, setAdded] = useState<string[]>([]);
+  const full = habits.length >= MAX_HABITS;
+  const unused = HABIT_TEMPLATES.filter((t) => !habits.some((h) => h.name === t.name));
+  const add = (h: NewHabit) => {
+    onAdd(h);
+    setAdded((list) => [...list, `${h.emoji} ${h.name}`]);
+  };
 
   return (
-    <>
-      <header>
-        <p className="text-sm text-muted">Привычки</p>
-        <h1 className="text-2xl font-semibold">{habits.length ? "Мои привычки" : "Трекер привычек"}</h1>
-      </header>
-      {habits.length === 0 && list.length === 0 && (
-        <p className="text-base text-muted">
-          Отмечайте каждый день, что получилось, — и смотрите прогресс за месяц. Начните с готовых или добавьте свою.
-        </p>
-      )}
+    <div role="dialog" aria-modal aria-label="Новая привычка" className="fixed inset-0 z-20 overflow-y-auto bg-background">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-36 pt-6">
+        <header className="flex items-start justify-between gap-2">
+          <h1 className="text-2xl font-semibold">Новая привычка</h1>
+          <Button variant="ghost" className="-mr-3 px-3" onClick={onClose} aria-label="Закрыть">
+            ✕
+          </Button>
+        </header>
 
-      {list.length > 0 && (
-        <Card className="flex flex-col gap-4">
-          {sortHabits(list).map((h, i, arr) => (
-            <div key={h.id} className="flex flex-col gap-2 border-b border-border pb-4 last:border-0 last:pb-0">
-              <div className="flex items-center gap-2">
-                <select
-                  aria-label="Значок"
-                  value={h.emoji}
-                  onChange={(e) => update(h.id, { emoji: e.target.value })}
-                  className="h-11 rounded-xl border border-border bg-surface px-1 text-xl"
-                >
-                  {[...new Set([h.emoji, ...HABIT_EMOJIS])].filter(Boolean).map((e) => (
-                    <option key={e} value={e}>
-                      {e}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  aria-label="Название"
-                  value={h.name}
-                  maxLength={HABIT_NAME_MAX}
-                  onChange={(e) => update(h.id, { name: e.target.value })}
-                  className="h-11 min-w-0 flex-1 rounded-xl border border-border bg-surface px-3 text-base"
-                />
-              </div>
-              <div className="flex items-center gap-2" role="group" aria-label={`Цель: ${h.name}`}>
-                <span className="text-sm text-muted">Цель</span>
-                <button
-                  type="button"
-                  className="h-9 w-9 rounded-xl border border-border bg-surface text-lg disabled:opacity-40"
-                  aria-label="Меньше"
-                  disabled={h.goal <= 1}
-                  onClick={() => update(h.id, { goal: h.goal - 1 })}
-                >
-                  −
-                </button>
-                <span className="w-7 text-center text-base font-semibold tabular-nums">{h.goal}</span>
-                <button
-                  type="button"
-                  className="h-9 w-9 rounded-xl border border-border bg-surface text-lg disabled:opacity-40"
-                  aria-label="Больше"
-                  disabled={h.goal >= 31}
-                  onClick={() => update(h.id, { goal: h.goal + 1 })}
-                >
-                  +
-                </button>
-                <span className="text-sm text-muted">раз в месяц</span>
-              </div>
-              <div className="flex gap-2">
-                <Button variant="ghost" className="px-3" disabled={i === 0} onClick={() => setList(moveHabit(list, h.id, -1))} aria-label="Выше">
-                  ↑
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="px-3"
-                  disabled={i === arr.length - 1}
-                  onClick={() => setList(moveHabit(list, h.id, 1))}
-                  aria-label="Ниже"
-                >
-                  ↓
-                </Button>
-                <div className="flex-1" />
-                {confirmDelete === h.id ? (
-                  <Button
-                    variant="danger"
-                    onClick={() => {
-                      setList(list.filter((x) => x.id !== h.id));
-                      if (habits.some((x) => x.id === h.id)) setRemoved([...removed, h.id]);
-                      setConfirmDelete(null);
-                    }}
-                  >
-                    Удалить с отметками
-                  </Button>
-                ) : (
-                  <Button variant="ghost" onClick={() => setConfirmDelete(h.id)}>
-                    Удалить
-                  </Button>
-                )}
-              </div>
-            </div>
-          ))}
-        </Card>
-      )}
-
-      <Card className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Добавить</h2>
         {full ? (
-          <p className="text-sm text-muted">Можно вести до {MAX_HABITS} привычек.</p>
+          <p className="text-base text-muted">Можно вести до {MAX_HABITS} привычек. Чтобы добавить новую, удалите одну из текущих.</p>
         ) : (
           <>
-            <div className="flex flex-wrap gap-2">
-              {unused.map((t) => (
-                <button
-                  key={t.name}
-                  type="button"
-                  onClick={() => add(t)}
-                  className="min-h-10 rounded-full border border-border bg-surface px-3 py-2 text-sm hover:bg-background"
-                >
-                  {t.emoji} {t.name}
-                </button>
-              ))}
-            </div>
-            <Button variant="secondary" onClick={() => add({ name: "Новая привычка", emoji: "✅", goal: 31 })}>
-              + Своя привычка
-            </Button>
+            {unused.length > 0 && (
+              <section className="flex flex-col gap-3">
+                <h2 className="text-base font-semibold">Готовые</h2>
+                <div className="flex flex-wrap gap-2">
+                  {unused.map((t) => (
+                    <button
+                      key={t.name}
+                      type="button"
+                      onClick={() => add(t)}
+                      className="min-h-11 rounded-full border border-border bg-surface px-4 py-2 text-sm"
+                    >
+                      {t.emoji} {t.name}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="flex flex-col gap-5 rounded-3xl border border-border bg-surface p-5">
+              <h2 className="text-base font-semibold">Своя</h2>
+              <label className="flex flex-col gap-2">
+                <span className="text-sm text-muted">Название</span>
+                <input
+                  value={name}
+                  maxLength={HABIT_NAME_MAX}
+                  placeholder="Например, зарядка"
+                  onChange={(e) => setName(e.target.value)}
+                  className="h-12 min-w-0 rounded-2xl border border-border bg-surface px-4 text-base"
+                />
+              </label>
+              <EmojiPicker emojis={HABIT_EMOJIS} value={emoji} onChange={setEmoji} />
+              <GoalStepper value={goal} onChange={setGoal} />
+              <Button
+                variant="secondary"
+                disabled={!name.trim()}
+                onClick={() => {
+                  add({ name: name.trim(), emoji, goal });
+                  setName("");
+                }}
+              >
+                Добавить
+              </Button>
+            </section>
           </>
         )}
-      </Card>
-
-      <div className="flex gap-2">
-        <Button className="flex-1" disabled={!valid || list.length === 0} onClick={() => onSave(list.map((h) => ({ ...h, name: h.name.trim() })), removed)}>
-          Сохранить
-        </Button>
-        {onCancel && (
-          <Button variant="secondary" className="flex-1" onClick={onCancel}>
-            Отмена
-          </Button>
-        )}
       </div>
-    </>
+
+      <div className="fixed inset-x-0 bottom-0 border-t border-border bg-background/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur">
+        <div className="mx-auto flex max-w-md flex-col gap-2">
+          {/* Над кнопкой, а не вверху окна: видно и когда форма прокручена. */}
+          {added.length > 0 && (
+            <p className="truncate text-sm text-fertile" role="status">
+              Добавлено: {added.at(-1)}
+              {added.length > 1 ? ` · всего ${added.length}` : ""}
+            </p>
+          )}
+          <Button className="w-full" onClick={onClose}>
+            Готово
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
