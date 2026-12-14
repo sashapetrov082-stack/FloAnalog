@@ -82,6 +82,40 @@ export function monthDays(year: number, month: number): IsoDate[] {
   return Array.from({ length: diffDays(first, next) }, (_, i) => addDays(first, i));
 }
 
+const KNOWN_MONDAY = "2024-01-01";
+
+/** День недели: 0 — понедельник, 6 — воскресенье. */
+export function weekdayIndex(date: IsoDate): number {
+  return ((diffDays(KNOWN_MONDAY, date) % 7) + 7) % 7;
+}
+
+/**
+ * Семь дней подряд, в которые попадает `date`. Окна отсчитываются назад от сегодня:
+ * последнее заканчивается сегодня, поэтому вчерашний день всегда рядом, а будущих дней нет.
+ */
+export function weekWindow(date: IsoDate, today: IsoDate): IsoDate[] {
+  const end = addDays(today, -7 * Math.floor(Math.max(0, diffDays(date, today)) / 7));
+  return Array.from({ length: 7 }, (_, i) => addDays(end, i - 6));
+}
+
+/** Та же дата через `delta` месяцев; если такого числа в месяце нет — последний день месяца. */
+export function shiftMonth(date: IsoDate, delta: number): IsoDate {
+  const m = Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1 + delta;
+  const days = monthDays(Math.floor(m / 12), (m % 12) + 1);
+  return days[Math.min(Number(date.slice(8)), days.length) - 1];
+}
+
+/** Сколько привычек из списка отмечено в этот день. */
+export function dayProgress(habits: Habit[], checks: HabitChecks, date: IsoDate): { done: number; total: number } {
+  const ids = new Set(habits.map((h) => h.id));
+  return { done: (checks[date] ?? []).filter((id) => ids.has(id)).length, total: habits.length };
+}
+
+/** Сколько всего дней отмечено у привычки. */
+export function totalChecks(checks: HabitChecks, id: string): number {
+  return Object.values(checks).filter((ids) => ids.includes(id)).length;
+}
+
 /** Текущая серия: дни подряд с отметкой. Если сегодня ещё не отмечено — считаем до вчера. */
 export function streak(checks: HabitChecks, id: string, today: IsoDate): number {
   let day = isChecked(checks, today, id) ? today : addDays(today, -1);
@@ -108,16 +142,17 @@ export function habitMonthStats(
   month: number,
   today: IsoDate,
 ): HabitMonthStats {
-  const done = monthDays(year, month).filter((d) => isChecked(checks, d, habit.id)).length;
-  return { done, goal: habit.goal, ratio: done / habit.goal, streak: streak(checks, habit.id, today) };
+  const days = monthDays(year, month);
+  const done = days.filter((d) => isChecked(checks, d, habit.id)).length;
+  // Цель «31 раз» в коротком месяце — это «каждый день»: больше дней, чем есть, не требуем.
+  const goal = Math.min(habit.goal, days.length);
+  return { done, goal, ratio: done / goal, streak: streak(checks, habit.id, today) };
 }
 
 export interface MonthSummary {
   /** Доля выполненного за прошедшие дни месяца; null — месяц ещё не начался или нет привычек. */
   percent: number | null;
   days: { date: IsoDate; percent: number | null }[];
-  /** Недели месяца: 1–7, 8–14, 15–21, 22–28, 29–31. */
-  weeks: { index: number; from: IsoDate; to: IsoDate; percent: number | null }[];
 }
 
 function share(checked: number, total: number): number | null {
@@ -132,17 +167,10 @@ export function monthSummary(habits: Habit[], checks: HabitChecks, year: number,
     // Будущие дни не считаем — иначе месяц всегда выглядел бы проваленным.
     percent: compareDates(date, today) > 0 ? null : share(count(date), habits.length),
   }));
-  const summarize = (list: typeof days) => {
-    const past = list.filter((d) => d.percent !== null);
-    return share(
-      past.reduce((sum, d) => sum + count(d.date), 0),
-      past.length * habits.length,
-    );
-  };
-  const weeks = [];
-  for (let i = 0; i * 7 < days.length; i++) {
-    const chunk = days.slice(i * 7, i * 7 + 7);
-    weeks.push({ index: i + 1, from: chunk[0].date, to: chunk.at(-1)!.date, percent: summarize(chunk) });
-  }
-  return { percent: summarize(days), days, weeks };
+  const past = days.filter((d) => d.percent !== null);
+  const percent = share(
+    past.reduce((sum, d) => sum + count(d.date), 0),
+    past.length * habits.length,
+  );
+  return { percent, days };
 }

@@ -1,14 +1,101 @@
 "use client";
 
 import { useState } from "react";
-import { addDays, type IsoDate } from "@/lib/cycle/dates";
+import { monthGrid } from "@/lib/cycle/calendar";
+import { addDays, compareDates, type IsoDate } from "@/lib/cycle/dates";
 import { DEFAULT_CYCLE_LENGTH, DEFAULT_PERIOD_LENGTH } from "@/lib/cycle/predict";
 import type { GuestData } from "@/lib/guest/store";
-import { pluralDays } from "@/lib/format";
+import { formatDayMonth, formatLong, formatMonthName, pluralDays } from "@/lib/format";
 import { Button, Disclaimer, Stepper } from "./ui";
 
 type Step = "welcome" | "last-period" | "cycle" | "period";
 const STEPS: Step[] = ["welcome", "last-period", "cycle", "period"];
+
+const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+/** Номер месяца подряд от начала эры — чтобы сравнивать и листать месяцы. */
+function monthIndex(date: IsoDate): number {
+  return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
+}
+
+/**
+ * Выбор дня прямо в календаре, от `min` до `max`. Год не спрашиваем и не показываем:
+ * промежуток короткий, месяц в нём называет дату однозначно.
+ */
+function DayPicker({
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  value: IsoDate | null;
+  min: IsoDate;
+  max: IsoDate;
+  onChange: (date: IsoDate) => void;
+}) {
+  const [view, setView] = useState(() => monthIndex(value ?? max));
+  const year = Math.floor(view / 12);
+  const month = (view % 12) + 1;
+  return (
+    <div className="flex flex-col gap-2 rounded-3xl border border-border bg-surface p-3">
+      <div className="flex items-center justify-between">
+        <Button
+          variant="ghost"
+          className="px-4"
+          disabled={view <= monthIndex(min)}
+          onClick={() => setView(view - 1)}
+          aria-label="Предыдущий месяц"
+        >
+          ‹
+        </Button>
+        <h2 className="text-lg font-semibold" aria-live="polite">
+          {formatMonthName(month)}
+        </h2>
+        <Button
+          variant="ghost"
+          className="px-4"
+          disabled={view >= monthIndex(max)}
+          onClick={() => setView(view + 1)}
+          aria-label="Следующий месяц"
+        >
+          ›
+        </Button>
+      </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-xs text-muted" aria-hidden>
+        {WEEKDAYS.map((d) => (
+          <div key={d} className="py-1">
+            {d}
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-1">
+        {monthGrid(year, month)
+          .flat()
+          .map((date, i) => {
+            if (!date) return <div key={`empty-${i}`} />;
+            const outside = compareDates(date, min) < 0 || compareDates(date, max) > 0;
+            const selected = date === value;
+            return (
+              <button
+                key={date}
+                type="button"
+                disabled={outside}
+                aria-pressed={selected}
+                aria-label={`${formatDayMonth(date)}${date === max ? ", сегодня" : ""}`}
+                onClick={() => onChange(date)}
+                className={`relative flex aspect-square items-center justify-center rounded-full text-base tabular-nums transition ${
+                  selected ? "bg-period font-semibold text-white" : ""
+                } ${outside ? "opacity-30" : ""}`}
+              >
+                {Number(date.slice(8))}
+                {date === max && <span className="absolute inset-0.5 rounded-full border-2 border-foreground/70" aria-hidden />}
+              </button>
+            );
+          })}
+      </div>
+    </div>
+  );
+}
 
 export function Onboarding({
   today,
@@ -81,17 +168,10 @@ export function Onboarding({
       {step === "last-period" && (
         <div className="flex flex-1 flex-col gap-6">
           <h1 className="text-2xl font-semibold">Когда начались последние месячные?</h1>
-          <label className="flex flex-col gap-2">
-            <span className="text-sm text-muted">Первый день месячных</span>
-            <input
-              type="date"
-              className="min-h-12 rounded-2xl border border-border bg-surface px-4 text-lg"
-              max={today}
-              min={addDays(today, -90)}
-              value={lastPeriod ?? ""}
-              onChange={(e) => setLastPeriod(e.target.value || null)}
-            />
-          </label>
+          <DayPicker value={lastPeriod} min={addDays(today, -90)} max={today} onChange={setLastPeriod} />
+          <p className="text-base text-muted first-letter:uppercase" aria-live="polite">
+            {lastPeriod ? `Первый день: ${formatLong(lastPeriod)}` : "Нажмите на первый день месячных."}
+          </p>
           <div className="mt-auto flex flex-col gap-3">
             <Button onClick={next} disabled={!lastPeriod}>
               Дальше

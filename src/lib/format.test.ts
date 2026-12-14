@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatMonthTitle, formatRange, pluralDays, todayLocal } from "./format";
+import { formatMonthName, formatMonthTitle, formatRange, pluralDays, pluralHabits, todayLocal } from "./format";
 
 describe("format", () => {
   it("диапазоны дат", () => {
@@ -10,6 +10,13 @@ describe("format", () => {
 
   it("заголовок месяца", () => {
     expect(formatMonthTitle(2026, 10)).toBe("Октябрь 2026");
+    expect([1, 12].map(formatMonthName)).toEqual(["Январь", "Декабрь"]);
+  });
+
+  it("склонение «привычек»", () => {
+    expect([1, 2, 5, 11, 21].map(pluralHabits)).toEqual([
+      "1 привычку", "2 привычки", "5 привычек", "11 привычек", "21 привычку",
+    ]);
   });
 
   it("склонение «дней»", () => {
