@@ -45,6 +45,8 @@ public/sw.js             сервис-воркер: работа без инте
 supabase/migrations/     схема базы и правила доступа (RLS) — единственный источник правды
 supabase/tests/          проверки правил доступа
 scripts/test-db.sh       прогон миграций и проверок на временном локальном Postgres
+e2e/                     сквозные тесты (Playwright): привычки и первый запуск — без сервера; синхронизация и пара — на тестовом проекте Supabase
+.github/workflows/ci.yml проверки на каждую отправку: тесты, типы, линтер, сборка, правила доступа, сквозные тесты
 src/lib/legal.ts         данные для документов: оператор, контакты, список провайдеров
 docs/                    план продукта
 ```
@@ -54,9 +56,12 @@ docs/                    план продукта
 - `npm run dev` — локальный сервер
 - `npm test` — юнит-тесты (Vitest)
 - `npm run typecheck`, `npm run lint`, `npm run build`
-- `scripts/test-db.sh` — проверки доступа к базе (нужен локальный Postgres 15+)
+- `scripts/test-db.sh` — проверки доступа к базе (нужен локальный Postgres 15+; в CI запускается всегда)
+- `npm run test:e2e` — сквозные тесты в браузере размером с телефон
 
-Перед каждым коммитом: `npm test && npm run typecheck && npm run lint`, а при изменении `supabase/` — ещё `scripts/test-db.sh`.
+Перед каждым коммитом: `npm test && npm run typecheck && npm run lint`, а при изменении `supabase/` — ещё `scripts/test-db.sh`. При изменении экранов, синхронизации или режима пары — ещё `npm run test:e2e`.
+
+`package-lock.json` после установки пакетов пересоздавать той же версией npm, что в CI (`npx npm@11.19.1 install --package-lock-only`): более старый npm пропускает необязательные пакеты, и `npm ci` в CI падает.
 
 ## Никогда
 

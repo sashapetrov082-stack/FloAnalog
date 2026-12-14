@@ -25,6 +25,26 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  e2e:
+    name: Сквозные тесты в браузере
+    runs-on: ubuntu-latest
+    # Ключи ТЕСТОВОГО проекта Supabase. Без них тесты синхронизации и пары пропускаются,
+    # а привычки и первый запуск проверяются всё равно.
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.E2E_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.E2E_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.E2E_SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_DB_URL: ${{ secrets.E2E_SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
   database:
     name: Миграции и правила доступа
     runs-on: ubuntu-latest
