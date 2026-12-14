@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { monthGrid } from "@/lib/cycle/calendar";
 import { addDays, compareDates, type IsoDate } from "@/lib/cycle/dates";
-import { formatDayMonth, formatLong, formatMonthTitle, formatRange, pluralDays } from "@/lib/format";
+import { formatDayMonth, formatLong, formatMonthTitle, formatRange, pluralDays, pluralHabits } from "@/lib/format";
 import type { GuestData } from "@/lib/guest/store";
 import {
   dayProgress,
@@ -113,10 +113,13 @@ export function HabitsTab({ data, today, onChange }: { data: GuestData; today: I
     save({ checks: toggleCheck(checks, date, id) });
   };
   const pick = (date: IsoDate) => setDay(compareDates(date, today) > 0 ? today : date);
-  const add = (h: NewHabit) => {
-    if (habits.length >= MAX_HABITS) return;
-    const position = Math.min(999, habits.reduce((max, x) => Math.max(max, x.position), -1) + 1);
-    save({ habits: [...habits, { id: crypto.randomUUID(), ...h, position }] });
+  // Все выбранные привычки добавляются одним сохранением — иначе каждая следующая затёрла бы предыдущую.
+  const add = (list: NewHabit[]) => {
+    const start = habits.reduce((max, x) => Math.max(max, x.position), -1) + 1;
+    const fresh = list
+      .slice(0, MAX_HABITS - habits.length)
+      .map((h, i) => ({ id: crypto.randomUUID(), ...h, position: Math.min(999, start + i) }));
+    if (fresh.length) save({ habits: [...habits, ...fresh] });
   };
 
   const view = monthOf(day);
@@ -639,54 +642,94 @@ function GoalStepper({ value, onChange }: { value: number; onChange: (goal: numb
   );
 }
 
-/** Новые привычки: готовые — одним нажатием, своя — название, значок и цель. Окно не закрывается после добавления. */
-function AddHabitDialog({ habits, onAdd, onClose }: { habits: Habit[]; onAdd: (h: NewHabit) => void; onClose: () => void }) {
+/**
+ * Новые привычки. Нажатие только выбирает: повторное нажатие снимает выбор, а в список привычки
+ * попадают лишь по кнопке внизу. Крестик закрывает окно, ничего не добавив.
+ */
+function AddHabitDialog({ habits, onAdd, onClose }: { habits: Habit[]; onAdd: (list: NewHabit[]) => void; onClose: () => void }) {
   useDialog(onClose);
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState("✅");
   const [goal, setGoal] = useState(31);
-  const [added, setAdded] = useState<string[]>([]);
-  const full = habits.length >= MAX_HABITS;
-  const unused = HABIT_TEMPLATES.filter((t) => !habits.some((h) => h.name === t.name));
-  const add = (h: NewHabit) => {
-    onAdd(h);
-    setAdded((list) => [...list, `${h.emoji} ${h.name}`]);
+  /** Свои привычки, занесённые в выбор: остаются на экране, даже если выбор с них снят. */
+  const [custom, setCustom] = useState<NewHabit[]>([]);
+  /** Названия выбранных — в порядке выбора. */
+  const [picked, setPicked] = useState<string[]>([]);
+
+  const free = MAX_HABITS - habits.length;
+  const templates = HABIT_TEMPLATES.filter((t) => !habits.some((h) => h.name === t.name));
+  const options = [...templates, ...custom];
+  const draft = name.trim();
+  const taken = habits.some((h) => h.name === draft);
+  // То, что набрано в поле, тоже добавится по кнопке внизу — отдельно подтверждать не нужно.
+  const draftCounts = draft.length > 0 && !taken && !picked.includes(draft) && picked.length < free;
+  const count = picked.length + (draftCounts ? 1 : 0);
+  const atLimit = count >= free;
+
+  const toggle = (n: string) => setPicked((list) => (list.includes(n) ? list.filter((x) => x !== n) : [...list, n]));
+  const keepDraft = () => {
+    if (!draftCounts) return;
+    if (!templates.some((t) => t.name === draft)) {
+      setCustom((list) => [...list.filter((c) => c.name !== draft), { name: draft, emoji, goal }]);
+    }
+    setPicked((list) => [...list, draft]);
+    setName("");
+    setEmoji("✅");
+    setGoal(31);
+  };
+  const confirm = () => {
+    const chosen = picked.flatMap((n) => options.find((o) => o.name === n) ?? []);
+    onAdd(draftCounts ? [...chosen, { name: draft, emoji, goal }] : chosen);
+    onClose();
+  };
+
+  const chip = (o: NewHabit) => {
+    const on = picked.includes(o.name);
+    return (
+      <button
+        key={o.name}
+        type="button"
+        aria-pressed={on}
+        disabled={!on && atLimit}
+        onClick={() => toggle(o.name)}
+        className={`min-h-11 rounded-full border px-4 py-2 text-left text-sm transition disabled:opacity-40 ${
+          on ? "border-accent bg-accent text-accent-foreground" : "border-border bg-surface"
+        }`}
+      >
+        {on ? "✓ " : ""}
+        {o.emoji} {o.name}
+      </button>
+    );
   };
 
   return (
-    <div role="dialog" aria-modal aria-label="Новая привычка" className="fixed inset-0 z-20 overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-36 pt-6">
+    <div role="dialog" aria-modal aria-label="Новые привычки" className="fixed inset-0 z-20 overflow-y-auto bg-background">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-32 pt-6">
         <header className="flex items-start justify-between gap-2">
-          <h1 className="text-2xl font-semibold">Новая привычка</h1>
-          <Button variant="ghost" className="-mr-3 px-3" onClick={onClose} aria-label="Закрыть">
+          <h1 className="text-2xl font-semibold">Новые привычки</h1>
+          <Button variant="ghost" className="-mr-3 px-3" onClick={onClose} aria-label="Закрыть, ничего не добавляя">
             ✕
           </Button>
         </header>
 
-        {full ? (
+        {free <= 0 ? (
           <p className="text-base text-muted">Можно вести до {MAX_HABITS} привычек. Чтобы добавить новую, удалите одну из текущих.</p>
         ) : (
           <>
-            {unused.length > 0 && (
+            <p className="text-base text-muted">
+              Выберите одну или несколько. Нажали не туда — нажмите ещё раз, выбор снимется.
+            </p>
+
+            {templates.length > 0 && (
               <section className="flex flex-col gap-3">
                 <h2 className="text-base font-semibold">Готовые</h2>
-                <div className="flex flex-wrap gap-2">
-                  {unused.map((t) => (
-                    <button
-                      key={t.name}
-                      type="button"
-                      onClick={() => add(t)}
-                      className="min-h-11 rounded-full border border-border bg-surface px-4 py-2 text-sm"
-                    >
-                      {t.emoji} {t.name}
-                    </button>
-                  ))}
-                </div>
+                <div className="flex flex-wrap gap-2">{templates.map(chip)}</div>
               </section>
             )}
 
             <section className="flex flex-col gap-5 rounded-3xl border border-border bg-surface p-5">
               <h2 className="text-base font-semibold">Своя</h2>
+              {custom.length > 0 && <div className="flex flex-wrap gap-2">{custom.map(chip)}</div>}
               <label className="flex flex-col gap-2">
                 <span className="text-sm text-muted">Название</span>
                 <input
@@ -696,36 +739,33 @@ function AddHabitDialog({ habits, onAdd, onClose }: { habits: Habit[]; onAdd: (h
                   onChange={(e) => setName(e.target.value)}
                   className="h-12 min-w-0 rounded-2xl border border-border bg-surface px-4 text-base"
                 />
+                {taken && <span className="text-sm text-warning">Такая привычка у вас уже есть.</span>}
               </label>
               <EmojiPicker emojis={HABIT_EMOJIS} value={emoji} onChange={setEmoji} />
               <GoalStepper value={goal} onChange={setGoal} />
-              <Button
-                variant="secondary"
-                disabled={!name.trim()}
-                onClick={() => {
-                  add({ name: name.trim(), emoji, goal });
-                  setName("");
-                }}
-              >
-                Добавить
+              <Button variant="secondary" disabled={!draftCounts || count >= free} onClick={keepDraft}>
+                + Ещё одна своя привычка
               </Button>
             </section>
+
+            {atLimit && (
+              <p className="text-sm text-muted">Больше выбрать нельзя: всего можно вести до {MAX_HABITS} привычек.</p>
+            )}
           </>
         )}
       </div>
 
       <div className="fixed inset-x-0 bottom-0 border-t border-border bg-background/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur">
-        <div className="mx-auto flex max-w-md flex-col gap-2">
-          {/* Над кнопкой, а не вверху окна: видно и когда форма прокручена. */}
-          {added.length > 0 && (
-            <p className="truncate text-sm text-fertile" role="status">
-              Добавлено: {added.at(-1)}
-              {added.length > 1 ? ` · всего ${added.length}` : ""}
-            </p>
+        <div className="mx-auto max-w-md">
+          {free <= 0 ? (
+            <Button className="w-full" onClick={onClose}>
+              Понятно
+            </Button>
+          ) : (
+            <Button className="w-full" disabled={count === 0} onClick={confirm}>
+              {count === 0 ? "Ничего не выбрано" : `Добавить ${pluralHabits(count)}`}
+            </Button>
           )}
-          <Button className="w-full" onClick={onClose}>
-            Готово
-          </Button>
         </div>
       </div>
     </div>

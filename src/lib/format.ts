@@ -34,19 +34,33 @@ export function formatRange(start: IsoDate, end: IsoDate): string {
   return `${formatDayMonth(start)} – ${formatDayMonth(end)}`;
 }
 
+/** «Октябрь» — `month` от 1 до 12. */
+export function formatMonthName(month: number): string {
+  const name = monthOnly.format(new Date(Date.UTC(2024, month - 1, 1)));
+  return `${name[0].toUpperCase()}${name.slice(1)}`;
+}
+
 /** «Октябрь 2026» */
 export function formatMonthTitle(year: number, month: number): string {
-  const name = monthOnly.format(new Date(Date.UTC(year, month - 1, 1)));
-  return `${name[0].toUpperCase()}${name.slice(1)} ${year}`;
+  return `${formatMonthName(month)} ${year}`;
+}
+
+function plural(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
 }
 
 /** «1 день», «3 дня», «7 дней» */
 export function pluralDays(n: number): string {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${n} день`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} дня`;
-  return `${n} дней`;
+  return `${n} ${plural(n, "день", "дня", "дней")}`;
+}
+
+/** «1 привычку», «3 привычки», «7 привычек» — после слова «добавить». */
+export function pluralHabits(n: number): string {
+  return `${n} ${plural(n, "привычку", "привычки", "привычек")}`;
 }
 
 /** Сегодняшняя дата по часам устройства, YYYY-MM-DD. */
