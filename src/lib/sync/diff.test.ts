@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GuestData } from "@/lib/guest/store";
-import { diffData, isEmptyOps, mergeGuestIntoAccount } from "./diff";
+import { applyLocalChanges, diffData, isEmptyOps, mergeGuestIntoAccount } from "./diff";
 
 const base: GuestData = {
   version: 2,
@@ -104,6 +104,60 @@ describe("синхронизация привычек", () => {
     // Отметка удалённой привычки уйдёт каскадом — отдельно не удаляем.
     expect(ops.removeChecks).toEqual([[h1.id, "2026-10-01"]]);
     expect(isEmptyOps(diffData(withHabits, structuredClone(withHabits)))).toBe(true);
+  });
+
+  it("удалённое на другом устройстве не возвращается, а сделанное здесь за время загрузки сохраняется", () => {
+    // На устройстве: две привычки. На сервере тем временем «Книгу» удалили и добавили «Сон».
+    const h3 = { id: "33333333-3333-4333-8333-333333333333", name: "Сон", emoji: "😴", goal: 31, position: 1 };
+    const remote: GuestData = { ...base, habits: [h1, h3], habitChecks: { "2026-10-01": [h1.id] } };
+    // Пока шла загрузка, здесь отметили обе привычки за 2 октября.
+    const local: GuestData = { ...withHabits, habitChecks: { ...withHabits.habitChecks, "2026-10-02": [h1.id, h2.id] } };
+    const merged = applyLocalChanges(withHabits, local, remote);
+    expect(merged.habits?.map((h) => h.name)).toEqual(["Вода", "Сон"]);
+    // Отметка «Воды» перенесена, отметка удалённой «Книги» — нет.
+    expect(merged.habitChecks).toEqual({ "2026-10-01": [h1.id], "2026-10-02": [h1.id] });
+    const ops = diffData(remote, merged);
+    expect(ops.upsertHabits).toEqual([]);
+    expect(ops.addChecks).toEqual([[h1.id, "2026-10-02"]]);
+  });
+
+  it("если на устройстве ничего не меняли — берутся данные сервера как есть", () => {
+    const remote: GuestData = {
+      ...base,
+      settings: { cycleLength: 30, periodLength: 4 },
+      periods: [{ start: "2026-09-29", end: "2026-10-02" }],
+      dayLogs: {},
+      habits: [h2],
+      habitChecks: { "2026-10-03": [h2.id] },
+    };
+    expect(applyLocalChanges(withHabits, structuredClone(withHabits), remote)).toEqual(remote);
+    // Привычек на сервере не осталось — на устройстве их тоже не будет.
+    const bare = applyLocalChanges(withHabits, withHabits, base);
+    expect(bare.habits).toBeUndefined();
+    expect(isEmptyOps(diffData(base, bare))).toBe(true);
+  });
+
+  it("изменения с устройства ложатся поверх данных сервера", () => {
+    const remote: GuestData = {
+      ...withHabits,
+      periods: [...base.periods, { start: "2026-10-27", end: null }],
+      dayLogs: { "2026-09-30": { flow: "light", symptoms: [], moods: ["calm"], note: "с другого устройства" } },
+    };
+    const local: GuestData = {
+      ...withHabits,
+      settings: { cycleLength: 31, periodLength: 5 },
+      periods: [{ start: "2026-09-01", end: "2026-09-05" }, { start: "2026-08-04", end: "2026-08-08" }],
+      dayLogs: { "2026-09-30": { flow: "heavy", symptoms: ["cramps"], moods: [], note: "" } },
+      habits: [{ ...h1, name: "Вода утром" }, h2],
+      habitChecks: { "2026-10-01": [h2.id] },
+    };
+    const merged = applyLocalChanges(withHabits, local, remote);
+    expect(merged.settings).toEqual({ cycleLength: 31, periodLength: 5 });
+    // Удалённые здесь месячные убраны, добавленные — добавлены, добавленные на сервере — остались.
+    expect(merged.periods.map((p) => p.start)).toEqual(["2026-08-04", "2026-09-01", "2026-10-27"]);
+    expect(merged.dayLogs["2026-09-30"].flow).toBe("heavy");
+    expect(merged.habits?.map((h) => h.name)).toEqual(["Вода утром", "Книга"]);
+    expect(merged.habitChecks).toEqual({ "2026-10-01": [h2.id] });
   });
 
   it("гостевые привычки добавляются к привычкам аккаунта", () => {

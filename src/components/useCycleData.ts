@@ -23,7 +23,7 @@ import { flowDaysOf } from "@/lib/cycle/periods";
 import { predict } from "@/lib/cycle/predict";
 import { predictionRow, savePredictionSnapshot } from "@/lib/pair";
 import { disablePush } from "@/lib/push";
-import { diffData, isEmptyOps, mergeGuestIntoAccount } from "@/lib/sync/diff";
+import { applyLocalChanges, diffData, isEmptyOps, mergeGuestIntoAccount } from "@/lib/sync/diff";
 import { deleteAccount, fetchAccountData, pushOps, recordHealthConsent } from "@/lib/sync/remote";
 
 export type SyncStatus = "syncing" | "synced" | "offline";
@@ -122,11 +122,16 @@ export function useCycleData() {
           remote = merged;
           await clearGuestData();
         }
-        // 4. Изменения, сделанные на экране, пока шла загрузка.
-        if (cacheRef.current && cacheRef.current !== cached) {
-          const merged = mergeGuestIntoAccount(remote, cacheRef.current.data);
+        // 4. Изменения, сделанные на экране, пока шла загрузка: переносим на свежие данные сервера
+        //    только их. Сливать копию с устройства целиком нельзя — вернулось бы всё, что удалено
+        //    на другом устройстве. Повторяем, пока во время отправки появляются новые изменения.
+        let base = cached?.data ?? null;
+        while (cacheRef.current && cacheRef.current.data !== base) {
+          const local: GuestData = cacheRef.current.data;
+          const merged = base ? applyLocalChanges(base, local, remote) : mergeGuestIntoAccount(remote, local);
           await pushOps(sb, user.id, diffData(remote, merged));
           remote = merged;
+          base = local;
         }
         cacheRef.current = { data: remote, synced: remote };
         await writeRecord(cacheKey(user.id), cacheRef.current);
